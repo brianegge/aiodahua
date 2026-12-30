@@ -210,8 +210,10 @@ context.set_ciphers("AES256-GCM-SHA384:AES128-GCM-SHA256")
 DahuaClient("192.168.4.5", "admin", "secret", port=443, ssl_context=context)
 ```
 
-The context is used as given and replaces `verify_ssl`. RSA key exchange has no
-forward secrecy, so keep this to the devices that need it.
+The context is used as given and replaces `verify_ssl`. It does not turn HTTPS
+on by itself: without `port=443` or `tls=True`, requests go out over plain HTTP.
+RSA key exchange has no forward secrecy, so keep this to the devices that need
+it.
 
 ## API
 

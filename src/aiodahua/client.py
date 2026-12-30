@@ -106,7 +106,8 @@ class DahuaClient:
     VTO4202F-P-S3 door station offers only RSA key exchange. Pass an
     ``ssl_context`` configured for the device. It is used exactly as given and
     takes the place of ``verify_ssl``, so the context alone decides whether the
-    certificate is checked.
+    certificate is checked. It does not turn HTTPS on: also pass ``port=443``
+    or ``tls=True``, or requests go out over plain HTTP.
 
     Example:
         >>> async with DahuaClient("192.168.1.10", "admin", "secret") as dev:
