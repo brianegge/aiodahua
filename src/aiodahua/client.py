@@ -264,6 +264,27 @@ class DahuaClient:
             endpoint = endpoint[len("cgi-bin/") :]
         return endpoint
 
+    def _transport_error(self, err: Exception, endpoint: str) -> DahuaError:
+        """Translate a failed request into this library's exceptions."""
+        # First, because aiohttp's own timeouts are also ClientErrors.
+        if isinstance(err, TimeoutError):
+            return DahuaTimeoutError(f"Timed out talking to {self._host}")
+        if isinstance(err, aiohttp.ClientResponseError):
+            # Keep this a response error, not a connection error: callers probe
+            # endpoints and read the distinction as "unsupported" vs "offline".
+            return DahuaResponseError(
+                f"HTTP {err.status} on {endpoint}",
+                status=err.status,
+                endpoint=endpoint,
+            )
+        if isinstance(err, aiohttp.ClientConnectorCertificateError):
+            return DahuaConnectionError(
+                f"Cannot reach {self._host}: {err}. Dahua devices ship a "
+                f"self-signed certificate -- pass verify_ssl=False to accept it, "
+                f"or relax verification on the ssl_context if you supplied one."
+            )
+        return DahuaConnectionError(f"Cannot reach {self._host}: {err}")
+
     async def async_get_text(self, endpoint: str) -> str:
         """GET a CGI endpoint and return the raw response body.
 
@@ -318,24 +339,8 @@ class DahuaClient:
                 return text
         except (DahuaAuthError, DahuaNotSupportedError, DahuaResponseError):
             raise
-        except TimeoutError as err:
-            raise DahuaTimeoutError(f"Timed out talking to {self._host}") from err
-        except aiohttp.ClientResponseError as err:
-            # Keep this a response error, not a connection error: callers probe
-            # endpoints and read the distinction as "unsupported" vs "offline".
-            raise DahuaResponseError(
-                f"HTTP {err.status} on {endpoint}",
-                status=err.status,
-                endpoint=endpoint,
-            ) from err
-        except aiohttp.ClientConnectorCertificateError as err:
-            raise DahuaConnectionError(
-                f"Cannot reach {self._host}: {err}. Dahua devices ship a "
-                f"self-signed certificate -- pass verify_ssl=False to accept it, "
-                f"or relax verification on the ssl_context if you supplied one."
-            ) from err
-        except (aiohttp.ClientError, socket.gaierror) as err:
-            raise DahuaConnectionError(f"Cannot reach {self._host}: {err}") from err
+        except (TimeoutError, aiohttp.ClientError, socket.gaierror) as err:
+            raise self._transport_error(err, endpoint) from err
         finally:
             if response is not None:
                 response.close()
@@ -379,24 +384,8 @@ class DahuaClient:
                 return await response.read()
         except (DahuaAuthError, DahuaResponseError):
             raise
-        except TimeoutError as err:
-            raise DahuaTimeoutError(f"Timed out talking to {self._host}") from err
-        except aiohttp.ClientResponseError as err:
-            # Keep this a response error, not a connection error: callers probe
-            # endpoints and read the distinction as "unsupported" vs "offline".
-            raise DahuaResponseError(
-                f"HTTP {err.status} on {endpoint}",
-                status=err.status,
-                endpoint=endpoint,
-            ) from err
-        except aiohttp.ClientConnectorCertificateError as err:
-            raise DahuaConnectionError(
-                f"Cannot reach {self._host}: {err}. Dahua devices ship a "
-                f"self-signed certificate -- pass verify_ssl=False to accept it, "
-                f"or relax verification on the ssl_context if you supplied one."
-            ) from err
-        except (aiohttp.ClientError, socket.gaierror) as err:
-            raise DahuaConnectionError(f"Cannot reach {self._host}: {err}") from err
+        except (TimeoutError, aiohttp.ClientError, socket.gaierror) as err:
+            raise self._transport_error(err, endpoint) from err
         finally:
             if response is not None:
                 response.close()

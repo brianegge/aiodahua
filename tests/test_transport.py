@@ -15,7 +15,9 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import socket
 import ssl
+from types import SimpleNamespace
 
 import aiohttp
 import pytest
@@ -351,6 +353,43 @@ class TestTls:
 
     def test_port_443_implies_https(self):
         assert DahuaClient("h", "u", "p", port=443)._base == "https://h:443"
+
+
+class TestTransportErrors:
+    @pytest.mark.parametrize("method", ["async_get_text", "async_get_bytes"])
+    @pytest.mark.parametrize(
+        ("raised", "expected", "message"),
+        [
+            (TimeoutError(), DahuaTimeoutError, "Timed out"),
+            # Both a TimeoutError and a ClientError; it must stay a timeout.
+            (aiohttp.ServerTimeoutError(), DahuaTimeoutError, "Timed out"),
+            (
+                aiohttp.ClientResponseError(None, (), status=502),
+                DahuaResponseError,
+                "HTTP 502",
+            ),
+            (
+                aiohttp.ClientConnectorCertificateError(
+                    SimpleNamespace(host="h", port=443, is_ssl=True),
+                    ssl.SSLCertVerificationError("self-signed certificate"),
+                ),
+                DahuaConnectionError,
+                "verify_ssl=False",
+            ),
+            (aiohttp.ClientOSError(54, "reset"), DahuaConnectionError, "reset"),
+            (socket.gaierror(-2, "unknown name"), DahuaConnectionError, "unknown name"),
+        ],
+        ids=["timeout", "aiohttp_timeout", "status", "certificate", "reset", "dns"],
+    )
+    async def test_failure_is_translated(self, method, raised, expected, message):
+        async def fail():
+            raise raised
+
+        client, _ = make_client([(VENDOR, fail)])
+        with pytest.raises(expected, match=message) as excinfo:
+            await getattr(client, method)("magicBox.cgi?action=getVendor")
+        assert type(excinfo.value) is expected
+        assert excinfo.value.__cause__ is raised
 
 
 class TestAudioProbeGuard:
