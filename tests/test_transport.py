@@ -361,7 +361,17 @@ class TestTls:
 
 
 class TestTransportErrors:
-    @pytest.mark.parametrize("method", ["async_get_text", "async_get_bytes"])
+    @pytest.mark.parametrize(
+        ("needle", "call"),
+        [
+            (VENDOR, lambda c: c.async_get_text("magicBox.cgi?action=getVendor")),
+            (VENDOR, lambda c: c.async_get_bytes("magicBox.cgi?action=getVendor")),
+            ("getAudio", lambda c: c.async_get_audio_input(1)),
+            # The request that primes digest auth, ahead of the audio itself.
+            ("getMachineName", lambda c: c.async_post_audio(b"audio", 1)),
+        ],
+        ids=["text", "bytes", "audio_input", "post_audio_prime"],
+    )
     @pytest.mark.parametrize(
         ("raised", "expected", "message"),
         [
@@ -386,13 +396,14 @@ class TestTransportErrors:
         ],
         ids=["timeout", "aiohttp_timeout", "status", "certificate", "reset", "dns"],
     )
-    async def test_failure_is_translated(self, method, raised, expected, message):
+    async def test_failure_is_translated(self, needle, call, raised, expected, message):
         async def fail():
             raise raised
 
-        client, _ = make_client([(VENDOR, fail)])
+        client, _ = make_client([(needle, fail)])
+        client._brand = identify_brand(vendor="Amcrest")
         with pytest.raises(expected, match=message) as excinfo:
-            await getattr(client, method)("magicBox.cgi?action=getVendor")
+            await call(client)
         assert type(excinfo.value) is expected
         assert excinfo.value.__cause__ is raised
 
