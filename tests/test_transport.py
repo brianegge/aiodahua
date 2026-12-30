@@ -21,6 +21,7 @@ from types import SimpleNamespace
 
 import aiohttp
 import pytest
+from yarl import URL
 
 from aiodahua import Brand
 from aiodahua import DahuaAuthError
@@ -41,8 +42,11 @@ CHALLENGE = {
 class FakeResponse:
     """The parts of ``aiohttp.ClientResponse`` this library actually touches."""
 
-    def __init__(self, status=200, body="", headers=None):
+    def __init__(self, status=200, body="", headers=None, redirected_to=None):
         self.status = status
+        # aiohttp follows redirects itself and reports where it ended up.
+        self.history = (object(),) if redirected_to else ()
+        self.url = URL(redirected_to) if redirected_to else None
         self._body = body
         self.headers = {k.lower(): v for k, v in (headers or {}).items()}
         self.closed = False
@@ -448,6 +452,65 @@ class TestTls:
 
     def test_port_443_implies_https(self):
         assert DahuaClient("h", "u", "p", port=443)._base == "https://h:443"
+
+
+class TestHttpsRedirect:
+    """An NV4108E-HS answers port 80 with a 302 to its HTTPS root."""
+
+    @pytest.mark.parametrize(
+        "landing",
+        [FakeResponse(200, "<html>"), FakeResponse(401, "", CHALLENGE)],
+        ids=["web_page", "challenge"],
+    )
+    async def test_request_is_repeated_over_https(self, landing):
+        landing.history = (object(),)
+        landing.url = URL("https://192.168.4.4:443/")
+        client, session = make_client(
+            [
+                *[("http://", landing)] * (2 if landing.status == 401 else 1),
+                ("https://", FakeResponse(401, "", CHALLENGE)),
+                ("https://", FakeResponse(200, "vendor=Dahua")),
+                ("https://", FakeResponse(200, "vendor=Dahua")),
+            ]
+        )
+        if landing.status == 401:  # the nonce is already known, so no challenge
+            session.queue.pop(2)
+        for _ in range(2):
+            text = await client.async_get_text("magicBox.cgi?action=getVendor")
+            assert text == "vendor=Dahua"
+        assert session.queue == []
+        # The second call did not go back to port 80.
+        assert session.calls[-1]["url"] == (
+            "https://192.168.4.4:443/cgi-bin/magicBox.cgi?action=getVendor"
+        )
+        assert not client._use_basic_auth
+
+    async def test_audio_is_posted_to_https(self):
+        client, session = make_client(
+            [
+                (
+                    "http://",
+                    FakeResponse(200, "", redirected_to="https://192.168.4.4:8443/"),
+                ),
+                ("https://", FakeResponse(200, "name=cam")),
+                ("postAudio", FakeResponse(200, "OK")),
+            ]
+        )
+        client._brand = identify_brand(vendor="Amcrest")
+        await client.async_post_audio(b"audio", 1)
+        assert session.calls[-1]["method"] == "POST"
+        assert session.calls[-1]["url"].startswith("https://192.168.4.4:8443/cgi-bin/")
+
+    @pytest.mark.parametrize(
+        "target", ["https://evil.example/", "http://192.168.4.4:8080/"]
+    )
+    async def test_other_redirects_do_not_move_the_client(self, target):
+        client, session = make_client(
+            [(VENDOR, FakeResponse(200, "x=1", redirected_to=target))]
+        )
+        await client.async_get_text("magicBox.cgi?action=getVendor")
+        assert client._base == "http://192.168.4.4:80"
+        assert len(session.calls) == 1
 
 
 class TestTransportErrors:

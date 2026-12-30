@@ -188,7 +188,8 @@ which reads as a hang.
 **Devices that speak HTTPS present a self-signed certificate**, and some
 redirect port 80 to it — an NV4108E-HS answers `302` to `https://<host>:443/`,
 so a request addressed to plain HTTP fails in the TLS handshake. Pass
-`verify_ssl=False`:
+`verify_ssl=False`, and the client follows the redirect and stays on HTTPS.
+Naming the port avoids sending that first request over plain HTTP:
 
 ```python
 DahuaClient("192.168.4.4", "admin", "secret", port=443, verify_ssl=False)
