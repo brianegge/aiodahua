@@ -1693,9 +1693,10 @@ class DahuaClient:
                     f"whose firmware reboots when audio.cgi is requested. Not "
                     f"sending it. Pass force=True to override."
                 )
-        url = (
-            "{0}/cgi-bin/audio.cgi?action=getAudio&httptype=singlepart&channel={1}"
-        ).format(self._base, channel)
+        endpoint = "audio.cgi?action=getAudio&httptype=singlepart&channel={0}".format(
+            channel
+        )
+        url = "{0}/cgi-bin/{1}".format(self._base, endpoint)
         response = None
         try:
             async with asyncio.timeout(self._timeout):
@@ -1705,10 +1706,8 @@ class DahuaClient:
                 return response.status < 400
         except DahuaError:
             raise
-        except TimeoutError as err:
-            raise DahuaTimeoutError(f"Timed out talking to {self._host}") from err
-        except (aiohttp.ClientError, socket.gaierror) as err:
-            raise DahuaConnectionError(f"Cannot reach {self._host}: {err}") from err
+        except (TimeoutError, aiohttp.ClientError, socket.gaierror) as err:
+            raise self._transport_error(err, endpoint) from err
         finally:
             # Never read the body: it is a live audio stream that never ends.
             if response is not None:
@@ -1765,7 +1764,10 @@ class DahuaClient:
                 while it is still playing the previous clip, and accepts the
                 same request a few seconds later.
             DahuaResponseError: Any other HTTP error.
-            DahuaConnectionError: The device dropped the connection.
+            DahuaConnectionError: The device could not be reached, or dropped
+                the connection.
+            DahuaTimeoutError: The device did not answer the request that
+                sets up authentication, so no audio was sent.
 
         A device that accepts the upload and simply never answers is not an
         error: some firmware holds the request open while it plays.
@@ -1800,13 +1802,17 @@ class DahuaClient:
         # Prime digest auth with a lightweight GET so the POST is
         # authenticated on first attempt (camera drops un-authed POSTs).
         prime_auth = DigestAuth(self._username, self._password, self._get_session())
-        async with asyncio.timeout(self._timeout):
-            prime_resp = await prime_auth.request(
-                "GET",
-                self._base + "/cgi-bin/magicBox.cgi?action=getMachineName",
-                ssl=self._ssl,
-            )
-            prime_resp.close()
+        prime_endpoint = "magicBox.cgi?action=getMachineName"
+        try:
+            async with asyncio.timeout(self._timeout):
+                prime_resp = await prime_auth.request(
+                    "GET",
+                    "{0}/cgi-bin/{1}".format(self._base, prime_endpoint),
+                    ssl=self._ssl,
+                )
+                prime_resp.close()
+        except (TimeoutError, aiohttp.ClientError, socket.gaierror) as err:
+            raise self._transport_error(err, prime_endpoint) from err
 
         auth = DigestAuth(
             self._username,
