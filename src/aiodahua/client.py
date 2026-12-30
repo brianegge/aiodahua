@@ -19,6 +19,7 @@ from typing import Any
 from urllib.parse import quote
 
 import aiohttp
+from yarl import URL
 
 from .brands import BrandMatch
 from .brands import identify_brand
@@ -100,8 +101,9 @@ class DahuaClient:
 
     Devices that answer on HTTPS present a self-signed certificate, and some
     redirect port 80 to it -- an Amcrest NV4108E-HS answers ``302`` to
-    ``https://<host>:443/``. Verification then fails on a request that was
-    addressed to plain HTTP, so pass ``verify_ssl=False`` for those.
+    ``https://<host>:443/``. The client notices and uses HTTPS from then on.
+    Verification then fails on a request that was addressed to plain HTTP, so
+    pass ``verify_ssl=False`` for those.
 
     Some devices cannot negotiate TLS with Python's defaults at all -- a
     VTO4202F-P-S3 door station offers only RSA key exchange. Pass an
@@ -230,6 +232,10 @@ class DahuaClient:
         if auth is None:
             auth = self._digest()
         response = await auth.request(method, url, **kwargs)
+        if self._adopt_https_redirect(url, response):
+            response.close()
+            url = self._base + "/cgi-bin/" + url.split("/cgi-bin/", 1)[1]
+            response = await auth.request(method, url, **kwargs)
         if shared:
             self._remember_digest(auth)
 
@@ -244,6 +250,28 @@ class DahuaClient:
             if response.status != 401:
                 self._use_basic_auth = True
         return response
+
+    def _adopt_https_redirect(self, url: str, response: aiohttp.ClientResponse) -> bool:
+        """Move this client to HTTPS if the device redirected ``url`` there.
+
+        aiohttp follows the redirect but drops the Authorization header, as it
+        should when the origin changes, so the request can never succeed. The
+        device may also redirect to ``/`` rather than the path asked for.
+        Only the same host is trusted; anything else would hand the
+        credentials to whoever the redirect names.
+        """
+        if not response.history:
+            return False
+        origin, target = URL(url), response.url
+        if (origin.scheme, target.scheme) != ("http", "https"):
+            return False
+        if origin.host != target.host:
+            return False
+        self._scheme = "https"
+        self._port = target.port or 443
+        self._base = f"https://{self._host}:{self._port}"
+        _LOGGER.debug("%s redirects to HTTPS, using %s", self._host, self._base)
+        return True
 
     def _basic(self, kwargs: dict[str, Any]) -> dict[str, Any]:
         """Add a basic Authorization header without clobbering other headers.
@@ -1816,7 +1844,6 @@ class DahuaClient:
         endpoint = "audio.cgi?action=postAudio&httptype={0}&channel={1}".format(
             httptype, channel
         )
-        url = "{0}/cgi-bin/{1}".format(self._base, endpoint)
         content_type = "Audio/{0}".format(encoding)
 
         # Prime auth with a lightweight GET so the POST is authenticated on
@@ -1836,6 +1863,8 @@ class DahuaClient:
         except (TimeoutError, aiohttp.ClientError, socket.gaierror) as err:
             raise self._transport_error(err, prime_endpoint) from err
 
+        # Built only now: priming may have moved the client to HTTPS.
+        url = f"{self._base}/cgi-bin/{endpoint}"
         auth = DigestAuth(
             self._username,
             self._password,

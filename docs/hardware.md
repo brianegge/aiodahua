@@ -58,7 +58,7 @@ lists it under the brand whose firmware it runs.
 
 **That same recorder redirects port 80 to a self-signed HTTPS endpoint**, so
 plain HTTP fails at the TLS handshake rather than at the redirect. It needs
-`DahuaClient(..., port=443, verify_ssl=False)`.
+`verify_ssl=False`, preferably with `port=443` so nothing goes over plain HTTP.
 
 **Missing endpoints come back two different ways.** The 2019--2022 firmware
 here answers `400 Error\r\nBad Request!`; the IPC-B54IR-ASE-S3 (2024) and
