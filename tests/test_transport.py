@@ -282,6 +282,11 @@ class TestBasicAuthFallback:
             for call in session.calls
         )
 
+    def test_header_encodes_non_ascii_credentials_as_utf8(self):
+        client = DahuaClient("h", "admin", "pässwörd")
+        header = client._basic({})["headers"]["Authorization"]
+        assert header == "Basic YWRtaW46cMOkc3N3w7ZyZA=="
+
     async def test_fallback_can_be_refused(self):
         """Basic auth puts the password on the wire in a recoverable form."""
         client, session = make_client(

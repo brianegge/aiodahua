@@ -38,6 +38,25 @@ jobs:
       - name: Test
         run: uv run pytest -q
 
+  oldest-dependencies:
+    # The lockfile pins current releases, so only this job notices code that
+    # needs something newer than the minimums pyproject.toml declares.
+    runs-on: ubuntu-latest
+    env:
+      # The project is run from source, so nothing here needs to be built.
+      PYTHONPATH: src
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: true
+      - name: Install
+        run: uv sync --python 3.11 --locked --no-build --no-install-project --dev
+      - name: Downgrade to the declared minimums
+        run: uv pip install --no-build --require-hashes -r oldest-deps.lock
+      - name: Test
+        run: uv run --no-sync pytest -q
+
   package:
     # Home Assistant installs this from PyPI, so a package that does not build
     # or import cleanly from the wheel breaks the integration at startup rather

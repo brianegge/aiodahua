@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import contextlib
 import logging
 import random
@@ -229,13 +230,12 @@ class DahuaClient:
     def _basic(self, kwargs: dict[str, Any]) -> dict[str, Any]:
         """Add a basic Authorization header without clobbering other headers.
 
-        aiohttp's BasicAuth is deprecated and goes away in 4.0, so the header
-        is built directly.
+        aiohttp's BasicAuth is deprecated and goes away in 4.0, and its
+        replacement only exists from 3.14, so the header is built by hand.
         """
         headers = dict(kwargs.get("headers") or {})
-        headers["Authorization"] = aiohttp.encode_basic_auth(
-            self._username, self._password
-        )
+        credentials = f"{self._username}:{self._password}".encode()
+        headers["Authorization"] = f"Basic {base64.b64encode(credentials).decode()}"
         return {**kwargs, "headers": headers}
 
     def _get_session(self) -> aiohttp.ClientSession:

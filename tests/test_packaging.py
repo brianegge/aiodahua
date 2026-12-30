@@ -7,6 +7,7 @@ undo. Cheaper to fail here.
 
 from __future__ import annotations
 
+import re
 import tomllib
 from pathlib import Path
 
@@ -39,3 +40,14 @@ class TestPublicApi:
     def test_client_and_brand_entry_points_present(self):
         for name in ("DahuaClient", "identify_brand", "DahuaUnsafeOperationError"):
             assert name in aiodahua.__all__, name
+
+
+def test_oldest_lock_matches_the_declared_minimums():
+    """CI tests the oldest versions from this lock. If a minimum moves and the
+    lock does not, that job goes on testing versions nobody can install. The
+    command that regenerates it is in the file's header."""
+    minimums = dict(dep.split(">=") for dep in _project()["dependencies"])
+    lock = PYPROJECT.with_name("oldest-deps.lock").read_text()
+    pins = dict(re.findall(r"^([\w-]+)==([\w.]+)", lock, re.MULTILINE))
+    for name, minimum in minimums.items():
+        assert f"{pins[name]}.".startswith(f"{minimum}.")
