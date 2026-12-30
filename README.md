@@ -194,6 +194,27 @@ so a request addressed to plain HTTP fails in the TLS handshake. Pass
 DahuaClient("192.168.4.4", "admin", "secret", port=443, verify_ssl=False)
 ```
 
+**Some devices only offer RSA key exchange**, which Python's default cipher
+list usually leaves out, so the handshake fails with `SSLV3_ALERT_HANDSHAKE_FAILURE`
+before authentication starts. A VTO4202F-P-S3 door station on 2026 firmware is
+one. Supply an `ssl_context` that allows it:
+
+```python
+import ssl
+
+context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+context.check_hostname = False  # self-signed certificate
+context.verify_mode = ssl.CERT_NONE
+context.set_ciphers("AES256-GCM-SHA384:AES128-GCM-SHA256")
+
+DahuaClient("192.168.4.5", "admin", "secret", port=443, ssl_context=context)
+```
+
+The context is used as given and replaces `verify_ssl`. It does not turn HTTPS
+on by itself: without `port=443` or `tls=True`, requests go out over plain HTTP.
+RSA key exchange has no forward secrecy, so keep this to the devices that need
+it.
+
 ## API
 
 | Method | Purpose |
