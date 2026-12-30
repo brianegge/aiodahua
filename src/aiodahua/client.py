@@ -204,27 +204,45 @@ class DahuaClient:
         }
 
     async def _authed_request(
-        self, method: str, url: str, **kwargs: Any
+        self,
+        method: str,
+        url: str,
+        *,
+        auth: DigestAuth | None = None,
+        fallback: bool = True,
+        **kwargs: Any,
     ) -> aiohttp.ClientResponse:
         """Make an authenticated request, negotiating digest then basic.
 
         Digest is tried first because it is what nearly every Dahua device
         wants. A 401 that survives the digest handshake means this one does
         not, so basic is tried once and remembered for later requests.
+
+        Long-lived requests pass their own ``auth``, which keeps their nonce
+        out of the state the short ones share. ``fallback=False`` sends the
+        request with whichever scheme is already in use and no other.
         """
         session = self._get_session()
         if self._use_basic_auth:
             return await session.request(method, url, **self._basic(kwargs))
 
-        auth = self._digest()
+        shared = auth is None
+        if auth is None:
+            auth = self._digest()
         response = await auth.request(method, url, **kwargs)
-        self._remember_digest(auth)
+        if shared:
+            self._remember_digest(auth)
 
-        if response.status == 401 and self._basic_auth_fallback:
+        if response.status == 401 and fallback and self._basic_auth_fallback:
             response.close()
-            self._use_basic_auth = True
             _LOGGER.debug("%s: digest rejected, falling back to basic auth", self._host)
-            return await session.request(method, url, **self._basic(kwargs))
+            if shared:
+                self._use_basic_auth = True
+            response = await session.request(method, url, **self._basic(kwargs))
+            # A device can refuse just the event stream. Basic has to work
+            # there before it is allowed to replace digest everywhere else.
+            if response.status != 401:
+                self._use_basic_auth = True
         return response
 
     def _basic(self, kwargs: dict[str, Any]) -> dict[str, Any]:
@@ -1611,7 +1629,9 @@ class DahuaClient:
 
             try:
                 auth = DigestAuth(self._username, self._password, self._get_session())
-                response = await auth.request("GET", url, ssl=self._ssl)
+                response = await self._authed_request(
+                    "GET", url, auth=auth, ssl=self._ssl
+                )
                 response.raise_for_status()
 
                 # https://docs.aiohttp.org/en/stable/streams.html
@@ -1799,15 +1819,17 @@ class DahuaClient:
         url = "{0}/cgi-bin/{1}".format(self._base, endpoint)
         content_type = "Audio/{0}".format(encoding)
 
-        # Prime digest auth with a lightweight GET so the POST is
-        # authenticated on first attempt (camera drops un-authed POSTs).
+        # Prime auth with a lightweight GET so the POST is authenticated on
+        # first attempt (camera drops un-authed POSTs). This is also where a
+        # device that only takes basic auth shows itself.
         prime_auth = DigestAuth(self._username, self._password, self._get_session())
         prime_endpoint = "magicBox.cgi?action=getMachineName"
         try:
             async with asyncio.timeout(self._timeout):
-                prime_resp = await prime_auth.request(
+                prime_resp = await self._authed_request(
                     "GET",
                     "{0}/cgi-bin/{1}".format(self._base, prime_endpoint),
+                    auth=prime_auth,
                     ssl=self._ssl,
                 )
                 prime_resp.close()
@@ -1869,8 +1891,14 @@ class DahuaClient:
         response = None
         try:
             async with asyncio.timeout(duration + 10):
-                response = await auth.request(
-                    "POST", url, headers=headers, data=body, ssl=self._ssl
+                response = await self._authed_request(
+                    "POST",
+                    url,
+                    auth=auth,
+                    fallback=False,  # priming already settled the scheme
+                    headers=headers,
+                    data=body,
+                    ssl=self._ssl,
                 )
                 if response.status == 401:
                     raise DahuaAuthError(f"Authentication failed for {self._host}")

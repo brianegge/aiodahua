@@ -53,6 +53,17 @@ class FakeResponse:
     async def read(self):
         return self._body if isinstance(self._body, bytes) else self._body.encode()
 
+    def raise_for_status(self):
+        if self.status >= 400:
+            raise aiohttp.ClientResponseError(None, (), status=self.status)
+
+    @property
+    def content(self):
+        return self
+
+    async def iter_chunks(self):
+        yield await self.read(), True
+
     def close(self):
         self.closed = True
 
@@ -303,6 +314,85 @@ class TestBasicAuthFallback:
             not str(call["headers"].get("Authorization", "")).startswith("Basic ")
             for call in session.calls
         )
+
+    async def test_audio_post_uses_basic_on_the_first_attempt(self):
+        """Cameras drop a POST that arrives unauthenticated."""
+        client, session = make_client(
+            [
+                ("getMachineName", FakeResponse(401, "", CHALLENGE)),
+                ("getMachineName", FakeResponse(401, "", CHALLENGE)),
+                ("getMachineName", FakeResponse(200, "name=cam")),
+                ("postAudio", FakeResponse(200, "OK")),
+            ]
+        )
+        client._brand = identify_brand(vendor="Amcrest")
+        await client.async_post_audio(b"audio", 1)
+        posts = [c for c in session.calls if c["method"] == "POST"]
+        assert len(posts) == 1
+        assert posts[0]["headers"]["Authorization"].startswith("Basic ")
+        assert posts[0]["headers"]["Content-Type"] == "Audio/G.711A"
+        assert posts[0]["data"] == b"audio"
+
+    async def test_event_stream_falls_back_to_basic(self):
+        attach = "eventManager.cgi"
+        stream = FakeResponse(200, b"Code=VideoMotion")
+        client, session = make_client(
+            [
+                (attach, FakeResponse(401, "", CHALLENGE)),
+                (attach, FakeResponse(401, "", CHALLENGE)),
+                (attach, stream),
+            ]
+        )
+        received = []
+        await client.stream_events(
+            lambda data, channel: received.append((data, channel)), ["All"], 0
+        )
+        assert received == [(b"Code=VideoMotion", 0)]
+        assert session.calls[-1]["headers"]["Authorization"].startswith("Basic ")
+        assert stream.closed
+
+    async def test_audio_and_events_respect_a_refused_fallback(self):
+        client, session = make_client(
+            [
+                (needle, FakeResponse(401, "", CHALLENGE))
+                for needle in ("getMachineName", "postAudio", "eventManager.cgi")
+                for _ in range(2)
+            ],
+            basic_auth_fallback=False,
+        )
+        client._brand = identify_brand(vendor="Amcrest")
+        with pytest.raises(DahuaAuthError):
+            await client.async_post_audio(b"audio", 1)
+        await client.stream_events(lambda data, channel: None, ["All"], 0)
+        assert session.count("eventManager.cgi") == 2
+        assert all(
+            not str(value).startswith("Basic ")
+            for call in session.calls
+            for value in call["headers"].values()
+        )
+
+    async def test_refused_event_stream_does_not_switch_the_client_to_basic(self):
+        client, session = make_client(
+            [
+                *[("eventManager.cgi", FakeResponse(401, "", CHALLENGE))] * 3,
+                (VENDOR, FakeResponse(401, "", CHALLENGE)),
+                (VENDOR, FakeResponse(200, "vendor=Dahua")),
+            ]
+        )
+        await client.stream_events(lambda data, channel: None, ["All"], 0)
+        assert session.calls[-1]["headers"]["Authorization"].startswith("Basic ")
+        await client.async_get_text("magicBox.cgi?action=getVendor")
+        assert not client._use_basic_auth
+
+    async def test_event_stream_leaves_the_shared_nonce_alone(self):
+        client, _ = make_client(
+            [
+                ("eventManager.cgi", FakeResponse(401, "", CHALLENGE)),
+                ("eventManager.cgi", FakeResponse(200, b"")),
+            ]
+        )
+        await client.stream_events(lambda data, channel: None, ["All"], 0)
+        assert client._digest_state == {}
 
 
 class TestTls:
