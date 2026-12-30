@@ -8,6 +8,7 @@ import logging
 import random
 import re
 import socket
+import ssl
 import struct
 import time
 from collections.abc import Callable
@@ -101,6 +102,12 @@ class DahuaClient:
     ``https://<host>:443/``. Verification then fails on a request that was
     addressed to plain HTTP, so pass ``verify_ssl=False`` for those.
 
+    Some devices cannot negotiate TLS with Python's defaults at all -- a
+    VTO4202F-P-S3 door station offers only RSA key exchange. Pass an
+    ``ssl_context`` configured for the device. It is used exactly as given and
+    takes the place of ``verify_ssl``, so the context alone decides whether the
+    certificate is checked.
+
     Example:
         >>> async with DahuaClient("192.168.1.10", "admin", "secret") as dev:
         ...     brand = await dev.async_identify()
@@ -119,6 +126,7 @@ class DahuaClient:
         timeout: int = DEFAULT_TIMEOUT,
         tls: bool = False,
         verify_ssl: bool = True,
+        ssl_context: ssl.SSLContext | None = None,
         basic_auth_fallback: bool = True,
     ) -> None:
         # Trailing slashes would produce URLs like http://host/:80
@@ -136,8 +144,13 @@ class DahuaClient:
         self._brand: BrandMatch | None = None
         # aiohttp reads ssl=None as "use the default context"; False disables
         # verification. Dahua devices ship a self-signed certificate, so an
-        # HTTPS device is unreachable without this.
-        self._ssl = None if verify_ssl else False
+        # HTTPS device is unreachable without this. A caller's own context
+        # carries its own verification settings, so it replaces the flag.
+        self._ssl: ssl.SSLContext | bool | None
+        if ssl_context is not None:
+            self._ssl = ssl_context
+        else:
+            self._ssl = None if verify_ssl else False
         # Digest nonce state, carried across requests. Without it every call
         # costs an extra round trip and an extra TCP connection -- and shows up
         # as its own Login/Logout pair in the device's finite audit log.
@@ -318,7 +331,8 @@ class DahuaClient:
         except aiohttp.ClientConnectorCertificateError as err:
             raise DahuaConnectionError(
                 f"Cannot reach {self._host}: {err}. Dahua devices ship a "
-                f"self-signed certificate -- pass verify_ssl=False to accept it."
+                f"self-signed certificate -- pass verify_ssl=False to accept it, "
+                f"or relax verification on the ssl_context if you supplied one."
             ) from err
         except (aiohttp.ClientError, socket.gaierror) as err:
             raise DahuaConnectionError(f"Cannot reach {self._host}: {err}") from err
@@ -378,7 +392,8 @@ class DahuaClient:
         except aiohttp.ClientConnectorCertificateError as err:
             raise DahuaConnectionError(
                 f"Cannot reach {self._host}: {err}. Dahua devices ship a "
-                f"self-signed certificate -- pass verify_ssl=False to accept it."
+                f"self-signed certificate -- pass verify_ssl=False to accept it, "
+                f"or relax verification on the ssl_context if you supplied one."
             ) from err
         except (aiohttp.ClientError, socket.gaierror) as err:
             raise DahuaConnectionError(f"Cannot reach {self._host}: {err}") from err
@@ -1606,7 +1621,7 @@ class DahuaClient:
 
             try:
                 auth = DigestAuth(self._username, self._password, self._get_session())
-                response = await auth.request("GET", url)
+                response = await auth.request("GET", url, ssl=self._ssl)
                 response.raise_for_status()
 
                 # https://docs.aiohttp.org/en/stable/streams.html
@@ -1797,7 +1812,9 @@ class DahuaClient:
         prime_auth = DigestAuth(self._username, self._password, self._get_session())
         async with asyncio.timeout(self._timeout):
             prime_resp = await prime_auth.request(
-                "GET", self._base + "/cgi-bin/magicBox.cgi?action=getMachineName"
+                "GET",
+                self._base + "/cgi-bin/magicBox.cgi?action=getMachineName",
+                ssl=self._ssl,
             )
             prime_resp.close()
 
@@ -1856,7 +1873,9 @@ class DahuaClient:
         response = None
         try:
             async with asyncio.timeout(duration + 10):
-                response = await auth.request("POST", url, headers=headers, data=body)
+                response = await auth.request(
+                    "POST", url, headers=headers, data=body, ssl=self._ssl
+                )
                 if response.status == 401:
                     raise DahuaAuthError(f"Authentication failed for {self._host}")
                 if response.status >= 400:

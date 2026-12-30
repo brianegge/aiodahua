@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import ssl
 
 import aiohttp
 import pytest
@@ -311,6 +312,42 @@ class TestTls:
         )
         await client.async_get_text("magicBox.cgi?action=getVendor")
         assert session.calls[0]["ssl"] is False
+
+    @pytest.mark.parametrize("verify_ssl", [True, False])
+    def test_ssl_context_replaces_verify_ssl(self, verify_ssl):
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        client = DahuaClient("h", "u", "p", verify_ssl=verify_ssl, ssl_context=context)
+        assert client._ssl is context
+        # The caller may share the context, so it must not be altered.
+        assert context.verify_mode is ssl.CERT_REQUIRED
+
+    @pytest.mark.parametrize(
+        "call",
+        [
+            lambda c: c.async_get_text("magicBox.cgi?action=getVendor"),
+            lambda c: c.async_get_bytes("snapshot.cgi?channel=1"),
+            lambda c: c.async_get_audio_input(1),
+            lambda c: c.async_post_audio(b"audio", 1),
+            lambda c: c.stream_events(lambda data, channel: None, ["All"], 0),
+        ],
+        ids=["text", "bytes", "audio_input", "post_audio", "stream_events"],
+    )
+    async def test_ssl_context_reaches_every_request(self, call):
+        """A VTO4202F-P-S3 only offers RSA key exchange, so any request made
+        without the caller's context fails in the handshake."""
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        client, session = make_client(
+            [
+                ("/cgi-bin/", FakeResponse(401, "", CHALLENGE)),
+                ("/cgi-bin/", FakeResponse(200, "ok=1")),
+                ("/cgi-bin/", FakeResponse(200, "ok=1")),
+            ],
+            ssl_context=context,
+        )
+        client._brand = identify_brand(vendor="Amcrest")
+        await call(client)
+        assert len(session.calls) >= 2
+        assert all(c.get("ssl") is context for c in session.calls)
 
     def test_port_443_implies_https(self):
         assert DahuaClient("h", "u", "p", port=443)._base == "https://h:443"
